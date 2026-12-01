@@ -46,13 +46,40 @@ def le_dir(f, lba, size):
                bool(rec[25] & 2))
 
 
+def validar_nome_iso(nome):
+    """Recusa componentes que possam escapar da pasta de extração ou nomear dispositivos no Windows."""
+    reservados = {"CON", "PRN", "AUX", "NUL"}
+    reservados.update(f"COM{i}" for i in range(1, 10))
+    reservados.update(f"LPT{i}" for i in range(1, 10))
+    parte_dispositivo = nome.split(".", 1)[0].upper() if nome else ""
+    if (not nome or nome in (".", "..") or nome.endswith((" ", ".")) or
+            any(ord(c) < 32 or c in '<>:"/\\|?*' for c in nome) or
+            parte_dispositivo in reservados):
+        raise ValueError("O ISO contém um nome de arquivo inválido para extração segura.")
+    return nome
+
+
 def andar(f, lba, size, prefixo, saida):
     for nome, ext, tam, eh_dir in le_dir(f, lba, size):
+        nome = validar_nome_iso(nome)
         caminho = prefixo + "\\" + nome
         if eh_dir:
             andar(f, ext, tam, caminho, saida)
         else:
             saida.append((caminho, ext, tam))
+
+
+def caminho_saida_seguro(base, relativo):
+    """Resolve também symlinks preexistentes e exige que a gravação fique dentro de base."""
+    raiz = os.path.realpath(base)
+    destino = os.path.realpath(os.path.join(raiz, relativo))
+    try:
+        dentro = os.path.commonpath((os.path.normcase(raiz), os.path.normcase(destino))) == os.path.normcase(raiz)
+    except ValueError:
+        dentro = False
+    if not dentro:
+        raise ValueError("O caminho do ISO tenta gravar fora da pasta de extração.")
+    return destino
 
 
 def copiar(f, lba, tam, destino, limite=None):
@@ -90,7 +117,9 @@ def main():
         arquivos.sort(key=lambda x: x[0].lower())
 
         os.makedirs(base, exist_ok=True)
-        with open(os.path.join(base, "mapa_lba.txt"), "w", encoding="utf-8") as m:
+        base = os.path.realpath(base)
+        caminho_mapa = caminho_saida_seguro(base, "mapa_lba.txt")
+        with open(caminho_mapa, "w", encoding="utf-8") as m:
             m.write("caminho | LBA | bytes\n")
             for c, lba, tam in arquivos:
                 m.write(f"{c} | {lba} | {tam}\n")
@@ -100,10 +129,12 @@ def main():
             completo = tudo or any(c.upper().startswith(p) or c.upper() == p
                                    for p in COMPLETOS)
             if completo:
-                copiar(f, lba, tam, os.path.join(base, rel))
+                destino = caminho_saida_seguro(base, rel)
+                copiar(f, lba, tam, destino)
                 modo = "completo"
             else:
-                copiar(f, lba, tam, os.path.join(base, rel + ".head"), HEAD)
+                destino = caminho_saida_seguro(base, rel + ".head")
+                copiar(f, lba, tam, destino, HEAD)
                 modo = "inicio"
             print(f"[{i}/{len(arquivos)}] {modo:8} {c}")
     print(f"Pronto: {base}")
